@@ -1,0 +1,50 @@
+# =====================================================================
+#  NightShift node configuration
+#  Edit this file on the USB stick BEFORE running INSTALL.bat.
+#  Format: KEY=VALUE   (lines starting with # are comments)
+#  This file holds secrets: keep the USB stick safe and wipe the
+#  TAILSCALE_AUTH_KEY line once all 12 PCs are installed.
+# =====================================================================
+
+# ---------- Tailscale ----------
+# Reusable + pre-approved + tagged (tag:nightshift) auth key from
+# https://login.tailscale.com/admin/settings/keys  (see README_SETUP.md)
+TAILSCALE_AUTH_KEY=
+
+# ---------- Controller (your controller PC) ----------
+# Printed by:  python controller.py init   (on the controller PC)
+CONTROLLER_URL=
+API_TOKEN=
+
+# ---------- Node naming ----------
+# Each PC joins the tailnet as  <prefix>-<windows computer name>
+# e.g. nightshift-lab-pc-01
+NODE_PREFIX=nightshift
+
+# ---------- Schedule (24h clock, HH:mm, Windows local time) ----------
+WAKE_TIME=21:45
+SLEEP_TIME=08:30
+# 1 = also create a task that puts the PC to sleep at EVENING_SLEEP_TIME
+#     (only if nobody is signed in with an unlocked screen).
+ENABLE_EVENING_SLEEP=0
+EVENING_SLEEP_TIME=21:30
+
+# ---------- WSL2 ----------
+DISTRO_NAME=Ubuntu
+WSL_INSTALL_DIR=C:\WSL\Ubuntu
+# File on the USB stick next to INSTALL.bat (.tar, .tar.gz or .wsl all work)
+ROOTFS_FILE=ubuntu-wsl.tar.gz
+WSL_MEMORY=5GB
+WSL_PROCESSORS=6
+WSL_SWAP=2GB
+
+# ---------- Worker ----------
+# Tasks run at the same time on one PC. Chromium (Playwright) needs
+# ~300-500 MB per browser, so 2-3 is right for 5 GB of WSL RAM.
+MAX_CONCURRENT=2
+# Hard memory cap for the worker + all its jobs (systemd MemoryMax)
+WORKER_MEMORY_MAX=4500M
+# 1 = install Playwright + Chromium (already inside a golden image)
+INSTALL_PLAYWRIGHT=1
+# Extra pip packages for your jobs (space separated)
+EXTRA_PIP_PACKAGES=requests beautifulsoup4 lxml

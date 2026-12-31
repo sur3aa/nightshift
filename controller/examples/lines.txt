@@ -1,0 +1,12 @@
+The quick brown fox jumps over the lazy dog
+NightShift turns twelve lab PCs into a cluster
+Each chunk is processed on a different node
+Results are merged into one JSON file
+Playwright scrapers can run here too
+Daytime users never see any of this
+The PCs wake at 21:45 and sleep at 08:30
+WSL2 gives every node a small Ubuntu machine
+Tailscale connects them to the controller PC securely
+SQLite keeps the job queue on the controller
+A lost task is re-queued automatically
+Interrupted tasks come back the next night

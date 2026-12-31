@@ -1,0 +1,57 @@
+![NightShift: twelve lab PCs wake at 21:45, share jobs from one controller and sleep again at 08:30](assets/hero.svg)
+
+[![tests](https://github.com/sur3aa/nightshift/actions/workflows/tests.yml/badge.svg)](https://github.com/sur3aa/nightshift/actions/workflows/tests.yml)
+
+A computer lab sits idle for about eleven hours a night. NightShift wakes the PCs, gives them work from one queue, and puts everything back before the first person sits down.
+
+It's a job queue, a Linux worker and a Windows installer, designed for 12 Windows 11 PCs. The daytime user should never notice it's there.
+
+## How a night goes
+
+| Time | What happens |
+| --- | --- |
+| **21:45** | Task Scheduler wakes each PC, turns the screen off and starts Linux inside WSL2. |
+| **Overnight** | Each PC asks the controller for work, runs it as a user with no privileges, and sends the result back. |
+| **08:25** | No job may still be running. The controller stops handing out anything that wouldn't finish in time. |
+| **08:30** | Linux shuts down, the memory is freed, the screen settings are restored and the PC sleeps. If someone is already using it, it stays awake. |
+
+Queue a job in the afternoon and it runs that night. This one splits a file across every PC and merges the answers:
+
+```console
+$ python controller.py run-script examples/word_count.py --input examples/lines.txt --split
+$ python controller.py wait <job>
+```
+
+## The problems worth reading about
+
+**Windows goes back to sleep.** A PC woken by a timer falls asleep again after about two minutes unless something holds it awake. The night task holds it until morning. [`nightshift-power.ps1`](node/nightshift-power.ps1)
+
+**PCs vanish.** People unplug them, and updates restart them. Each task is only lent to a PC. If the PC goes quiet, the task goes to another one, and a late answer from the first is refused. [`controller.py`](controller/controller.py)
+
+**Finished work was being thrown away.** The controller takes back any task a PC stops reporting. The worker stopped reporting a task as soon as it finished, which was before the result had been uploaded. If a heartbeat landed in that gap, a long job was queued again and its good result was refused. Now a PC reports a task until the result has arrived. [The test](tests/test_end_to_end.py) fails without the fix.
+
+**"Done" was a little early.** A job was marked done just before its merged results were written, so anything waiting for it could open a file that wasn't there. Twelve workers in a test found that one.
+
+## What has been tested
+
+| Part | How | Status |
+| --- | --- | --- |
+| Queue, retries, merging | 24 tests, including 12 real worker processes sharing one job | Runs on every push |
+| Windows scripts | Checked for errors in PowerShell 5.1 | Runs on every push |
+| Wake, stay awake, sleep | Depends on each PC's hardware | Pilot one PC first, using [step 7 of the guide](docs/setup.md) |
+
+I haven't rolled this version out to a whole lab. Many small all-in-one PCs only support Modern Standby, where timed wake-up is unreliable, so the guide starts with one PC and a real sleep test.
+
+## Security
+
+- Workers and the controller talk over Tailscale, and every request needs a token.
+- Jobs run as a separate Linux user that can't read the token or start Windows programs.
+- This isn't a sandbox for hostile code. Only run scripts you trust.
+- The dashboard takes its token in the address, so it ends up in browser history. Open it only on the controller PC.
+- Use it only on PCs you own or have permission to manage.
+
+## Start here
+
+[Setup guide](docs/setup.md) · [Controller](controller/controller.py) · [Worker](node/worker.py) · [Tests](tests)
+
+MIT licence.

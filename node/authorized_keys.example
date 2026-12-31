@@ -1,0 +1,3 @@
+# Paste the PUBLIC key of your controller PC here (one line), e.g. the contents of
+#   C:\Users\<you>\.ssh\id_ed25519.pub
+# Lines starting with # are ignored. Never put a private key in this file.

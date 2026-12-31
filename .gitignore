@@ -1,0 +1,14 @@
+# Secrets and machine-specific files
+controller.env
+nightshift.conf
+authorized_keys
+*.tar
+*.tar.gz
+*.wsl
+*.msi
+# Runtime data
+data/
+results/
+__pycache__/
+.pytest_cache/
+.venv/
