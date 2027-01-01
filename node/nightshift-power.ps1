@@ -39,8 +39,6 @@ $ErrorActionPreference = 'Continue'
 Initialize-NSNative
 
 $Cfg       = Read-NSConfig (Join-Path $PSScriptRoot 'nightshift.conf')
-$WakeTime  = ConvertTo-NSTimeOfDay (Get-NSValue $Cfg 'WAKE_TIME' '21:45')
-$SleepTime = ConvertTo-NSTimeOfDay (Get-NSValue $Cfg 'SLEEP_TIME' '08:30')
 
 $StateDir        = Join-Path $script:NSRoot 'state'
 $StopFlag        = Join-Path $StateDir 'stop.flag'
@@ -102,6 +100,12 @@ switch ($Action) {
 
     # =================================================================
     'Night' {
+        # Only the night needs the times, so a bad one can't stop the morning from giving the PC back.
+        try {
+            $WakeTime  = ConvertTo-NSTimeOfDay (Get-NSValue $Cfg 'WAKE_TIME' '21:45')
+            $SleepTime = ConvertTo-NSTimeOfDay (Get-NSValue $Cfg 'SLEEP_TIME' '08:30')
+        } catch { L "Not starting: in nightshift.conf, $($_.Exception.Message)"; exit 1 }
+
         # Never run in the daytime by accident (allow 15 min early start).
         $inWindow = Test-NSInWindow ($WakeTime - [TimeSpan]::FromMinutes(15)) $SleepTime
         if (-not ($Force -or $inWindow -or (Test-Path $AllowDaytime))) {

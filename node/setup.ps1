@@ -353,6 +353,13 @@ if ($Uninstall) {
 # 1. Checks
 # =====================================================================
 Step '1/8  Checking this PC'
+# Before anything is changed: a bad time used to stop the install at the last step, or schedule the wrong day.
+$times = [ordered]@{ WAKE_TIME = $WakeTime; SLEEP_TIME = $SleepTime }
+if ($EveningOn) { $times['EVENING_SLEEP_TIME'] = $EveningAt }
+foreach ($key in $times.Keys) {
+    try { ConvertTo-NSTimeOfDay $times[$key] | Out-Null } catch { Fail "$key in nightshift.conf: $($_.Exception.Message)" }
+}
+
 $os = Get-CimInstance Win32_OperatingSystem
 Info "Windows: $($os.Caption) build $($os.BuildNumber)"
 if ([int]$os.BuildNumber -lt 19041) { Fail 'WSL2 needs Windows 10 2004 (build 19041) or newer.' }
