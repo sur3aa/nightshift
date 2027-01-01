@@ -2,9 +2,9 @@
 
 [![tests](https://github.com/sur3aa/nightshift/actions/workflows/tests.yml/badge.svg)](https://github.com/sur3aa/nightshift/actions/workflows/tests.yml)
 
-A computer lab sits idle for about eleven hours a night. NightShift wakes the PCs, gives them work from one queue, and puts everything back before the first person sits down.
+# NightShift
 
-It's a job queue, a Linux worker and a Windows installer, designed for 12 Windows 11 PCs. The daytime user should never notice it's there.
+A job queue, a Linux worker and a Windows installer that put idle PCs to work overnight. It wakes each PC, shares jobs from one queue, and restores everything before morning. It's designed for 12 Windows 11 PCs.
 
 ## How a night goes
 
