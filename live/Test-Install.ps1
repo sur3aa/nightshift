@@ -119,8 +119,9 @@ Add-Result 'The Tailscale key is wiped afterwards' ($left.Count -eq 0) (($left |
 # ---- one night's work
 if ($code -eq 0) {
     New-Item -ItemType File -Force C:\NightShift\state\allow-daytime.flag | Out-Null
+    $started = 'C:\NightShift\logs\wsl-start.log'
     Start-ScheduledTask NightShift_Wake
-    $up = Wait-Until { (Select-String C:\NightShift\logs\wsl-start.log -Pattern 'WSL is up' -Quiet -ErrorAction SilentlyContinue) -and (Invoke-Controller nodes) -match '(?m)^\s*[1-9]\d*/\d+ workers ready' } 150
+    $up = Wait-Until { (Test-Path $started) -and (Select-String $started -Pattern 'WSL is up' -Quiet) -and (Invoke-Controller nodes) -match '(?m)^\s*[1-9]\d*/\d+ workers ready' } 150
     Add-Result 'The Linux worker reports to the controller' ($up -ge 0) "after $up s"
     $queued = Invoke-Controller run-script "$repo\controller\examples\hello.sh" --broadcast
     $job = [regex]::Match($queued, 'queued job (\S+)').Groups[1].Value
