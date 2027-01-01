@@ -32,11 +32,14 @@ $ python controller.py wait <job>
 
 **"Done" was a little early.** A job was marked done just before its merged results were written, so anything waiting for it could open a file that wasn't there. Twelve workers in a test found that one.
 
+**A bad script could take down the whole lab.** A task that crashed its PC went back in the queue without being counted, so it moved to the next PC, and the next. I didn't find that by reading the code. I found it by running the controller through simulated nights where PCs are unplugged, replies get lost and the power goes. [How the simulator works, and what else it found](docs/simulation.md)
+
 ## What has been tested
 
 | Part | How | Status |
 | --- | --- | --- |
-| Queue, retries, merging | 24 tests, including 12 real worker processes sharing one job | Runs on every push |
+| Queue, retries, merging | 33 tests, including 12 real worker processes sharing one job | Runs on every push |
+| Crashes, lost replies, power cuts | [Simulated nights](docs/simulation.md), each replayable from its seed | Runs on every push |
 | Windows scripts | Checked for errors in PowerShell 5.1 | Runs on every push |
 | Wake, stay awake, sleep | Depends on each PC's hardware | Pilot one PC first, using [step 7 of the guide](docs/setup.md) |
 
@@ -52,6 +55,6 @@ I haven't rolled this version out to a whole lab. Many small all-in-one PCs only
 
 ## Start here
 
-[Setup guide](docs/setup.md) · [Controller](controller/controller.py) · [Worker](node/worker.py) · [Tests](tests)
+[Setup guide](docs/setup.md) · [Controller](controller/controller.py) · [Worker](node/worker.py) · [Simulator](simulation/simulate.py) · [Tests](tests)
 
 MIT licence.
