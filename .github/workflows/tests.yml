@@ -6,8 +6,8 @@ jobs:
   queue:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
@@ -15,7 +15,7 @@ jobs:
   windows-scripts:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Every script parses in Windows PowerShell 5.1
         shell: powershell
         run: |
@@ -33,13 +33,13 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build a small Linux image for the installer
         run: |
           docker build -q -t image live/image
           docker export "$(docker create image)" | gzip -1 > ubuntu-wsl.tar.gz
           ls -lh ubuntu-wsl.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: image, path: ubuntu-wsl.tar.gz, retention-days: 1, compression-level: 0 }
   install:
     name: install, one job, uninstall
@@ -47,11 +47,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: pip install -q -r controller/requirements.txt
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: image }
       - name: Install it, use it, remove it
         shell: powershell
@@ -61,7 +61,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Spend a short night
         shell: powershell
         run: .\live\Test-Night.ps1
