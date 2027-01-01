@@ -2,6 +2,6 @@
 # Stand-in: joined once somebody has run "up" with a key.
 case "$1" in
   status) [ -f /var/lib/joined ] && echo '{"BackendState":"Running"}' || echo '{"BackendState":"NeedsLogin"}' ;;
-  up) case "$*" in *--auth-key=tskey-*) touch /var/lib/joined ;; *) exit 1 ;; esac ;;
+  up) case "$*" in *--auth-key=made-up-key-*) touch /var/lib/joined ;; *) exit 1 ;; esac ;;
   ip) echo 100.64.0.1 ;;
 esac

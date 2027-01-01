@@ -34,14 +34,17 @@ $ python controller.py wait <job>
 
 **A bad script could take down the whole lab.** A task that crashed its PC went back in the queue without being counted, so it moved to the next PC, and the next. I didn't find that by reading the code. I found it by running the controller through simulated nights where PCs are unplugged, replies get lost and the power goes. [How the simulator works, and what else it found](docs/simulation.md)
 
+**The night that didn't quite end.** If a worker stops, the night task starts it again, but not in the last ten minutes before morning. Once the morning came, that check looked at the *next* 08:30, which was tomorrow's, and decided there was plenty of time. So if the morning task failed to run, the worker could be started again with people at their desks. [A short night on a real PC](live/Test-Night.ps1) caught it: a worker that had been stopped came back in working hours.
+
 ## What has been tested
 
 | Part | How | Status |
 | --- | --- | --- |
 | Queue, retries, merging | 33 tests, including 12 real worker processes sharing one job | Runs on every push |
 | Crashes, lost replies, power cuts | [Simulated nights](docs/simulation.md), each replayable from its seed | Runs on every push |
-| Windows scripts | Checked for errors in PowerShell 5.1 | Runs on every push |
-| Wake, stay awake, sleep | Depends on each PC's hardware | Pilot one PC first, using [step 7 of the guide](docs/setup.md) |
+| Staying awake, the screen, restarts, the morning | [A short night on a real Windows PC](live/Test-Night.ps1), 9 checks. Linux is a stand-in there | Runs on every push |
+| The installer and the WSL scripts | Checked for errors in PowerShell 5.1 only | Runs on every push |
+| Waking up and really sleeping | Depends on each PC's hardware | Pilot one PC first, using [step 7 of the guide](docs/setup.md) |
 
 I haven't rolled this version out to a whole lab. Many small all-in-one PCs only support Modern Standby, where timed wake-up is unreliable, so the guide starts with one PC and a real sleep test.
 

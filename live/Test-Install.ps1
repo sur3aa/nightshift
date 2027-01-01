@@ -15,7 +15,7 @@ $repo = Split-Path $PSScriptRoot
 $stick = "$env:RUNNER_TEMP\stick"
 $ps = "$PSHOME\powershell.exe"
 $hidden = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
-$fakeKey = 'tskey-not-a-real-key'
+$fakeKey = 'made-up-key-for-this-test'
 $results = [Collections.Generic.List[object]]::new()
 function Add-Result([string]$What, [bool]$Passed, [string]$Detail) {
     $results.Add([pscustomobject]@{ Result = ('FAIL', 'Pass')[[int]$Passed]; What = $What; Detail = $Detail })

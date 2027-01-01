@@ -56,3 +56,12 @@ jobs:
       - name: Install it, use it, remove it
         shell: powershell
         run: .\live\Test-Install.ps1 -Image ubuntu-wsl.tar.gz
+  a-night:
+    name: a night on a real PC
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Spend a short night
+        shell: powershell
+        run: .\live\Test-Night.ps1

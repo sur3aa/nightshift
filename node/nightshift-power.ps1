@@ -123,13 +123,15 @@ switch ($Action) {
         L "Started $TaskWorker (WSL2 + Tailscale + worker)."
 
         # Safety net: even if the morning task never comes, stop 20 min after SLEEP_TIME.
-        $end = (Get-NSNextOccurrence $SleepTime).AddMinutes(20)
+        # Worked out once, here: asked again after SLEEP_TIME, the answer would be tomorrow's.
+        $nightEnds = Get-NSNextOccurrence $SleepTime
+        $end = $nightEnds.AddMinutes(20)
         $restarts = 0
         while ((Get-Date) -lt $end -and -not (Test-Path $StopFlag)) {
             Start-Sleep -Seconds 30
             [NSNative]::KeepAwake() | Out-Null
             $state = (Get-ScheduledTask -TaskName $TaskWorker -ErrorAction SilentlyContinue).State
-            $tooLate = (Get-Date) -gt (Get-NSNextOccurrence $SleepTime).AddMinutes(-10)
+            $tooLate = (Get-Date) -gt $nightEnds.AddMinutes(-10)
             if ($state -ne 'Running' -and -not (Test-Path $StopFlag) -and -not $tooLate -and $restarts -lt 5) {
                 $restarts++
                 L "Worker task is '$state' - restarting it ($restarts/5)."
