@@ -84,6 +84,15 @@ Get-Content "$repo\node\nightshift.conf.example" | ForEach-Object {
     if ($mine.ContainsKey($key)) { "$key=$($mine[$key])" } else { $_ }
 } | Set-Content "$stick\nightshift.conf"
 
+# ---- a mistyped time is refused before anything is changed
+$conf = Get-Content "$stick\nightshift.conf"
+$conf -replace '^SLEEP_TIME=.*', 'SLEEP_TIME=8.30' | Set-Content "$stick\nightshift.conf"
+$code = Invoke-Setup
+$now = Get-Pc
+$changed = @($before.Keys | Where-Object { $_ -ne 'Folders on C:' -and ($before[$_] -join '|') -ne ($now[$_] -join '|') })   # its log makes a folder
+Add-Result 'SLEEP_TIME=8.30 is refused, and nothing is changed' ($code -eq 1 -and -not $changed) "exit code $code, changed: $(if ($changed) { $changed -join ', ' } else { 'nothing' })"
+$conf | Set-Content "$stick\nightshift.conf"
+
 # ---- install, while something watches who can read the keys
 $watch = Start-Job {
     $everyone = 'S-1-1-0', 'S-1-5-11', 'S-1-5-32-545'

@@ -110,7 +110,7 @@ CONTROLLER_URL=http://100.x.y.z:8765      (printed by controller.py init)
 API_TOKEN=…                               (printed by controller.py init)
 ```
 
-The schedule (`WAKE_TIME`, `SLEEP_TIME`), WSL limits (`WSL_MEMORY=5GB`, `WSL_PROCESSORS=6`) and `MAX_CONCURRENT` can stay at their defaults.
+The schedule (`WAKE_TIME`, `SLEEP_TIME`), WSL limits (`WSL_MEMORY=5GB`, `WSL_PROCESSORS=6`) and `MAX_CONCURRENT` can stay at their defaults. Times are `HH:mm` with a colon, such as `08:30`. The installer stops before changing anything if one isn't.
 
 ## 5. Check the BIOS on each PC (once)
 

@@ -82,6 +82,12 @@ $back = Wait-Until { (Get-State 'NightShift_Worker') -eq 'Running' } 130
 Add-Result 'The worker is never started after the night has ended' ($back -lt 0) $(if ($back -lt 0) { 'still off 2 minutes later' } else { "started again after $back s, in working hours" })
 Invoke-Morning
 
+# ---- a mistyped time in the config: no night, and the log says why
+'WAKE_TIME=21:45', 'SLEEP_TIME=8' | Set-Content "$root\nightshift.conf"
+Start-Power '-Action Night'
+$told = Wait-Until { (Get-Content $log -Tail 1) -match "Not starting: .*'8' is not a time" } 60
+Add-Result 'With SLEEP_TIME=8 it says so and does nothing' ($told -ge 0 -and (Get-State 'NightShift_Worker') -ne 'Running' -and (Get-Screen) -eq 900) (Get-Content $log -Tail 1)
+
 $results | Format-Table -AutoSize -Wrap | Out-String -Width 160
 'The log it kept:'
 Get-Content $log

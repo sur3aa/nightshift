@@ -50,7 +50,15 @@ function Get-NSNodeName {
 }
 
 # ---- Time helpers ---------------------------------------------------
-function ConvertTo-NSTimeOfDay { param([string]$HHmm) return [TimeSpan]::Parse($HHmm) }
+# Only HH:mm. TimeSpan.Parse reads '8' as eight days, and Task Scheduler reads '8.30' as 30 August.
+function ConvertTo-NSTimeOfDay {
+    param([string]$HHmm)
+    $time = [TimeSpan]::Zero
+    if (-not [TimeSpan]::TryParseExact($HHmm, 'h\:mm', [Globalization.CultureInfo]::InvariantCulture, [ref]$time)) {
+        throw "'$HHmm' is not a time. Write it as HH:mm, for example 08:30."
+    }
+    return $time
+}
 
 # True if 'now' is inside [Start, End) - handles windows that cross midnight.
 function Test-NSInWindow {

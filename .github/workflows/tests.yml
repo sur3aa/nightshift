@@ -26,6 +26,22 @@ jobs:
             if ($errors) { $bad++; "$($_.Name): $($errors[0].Message)" }
           }
           if ($bad) { exit 1 }
+      # PowerShell 7 fetches the test tool, because the installer hangs in 5.1.
+      - name: Get Pester
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory tools | Out-Null
+          Save-Module Pester -RequiredVersion 5.7.1 -Path tools -Force
+      - name: Test the clock and the config
+        shell: powershell
+        run: |
+          Import-Module ./tools/Pester/5.7.1/Pester.psd1
+          Invoke-Pester tests/windows -Output Detailed -CI
+      - name: Break them on purpose
+        shell: powershell
+        run: |
+          Import-Module ./tools/Pester/5.7.1/Pester.psd1
+          ./tests/windows/Test-TheTests.ps1
       - name: No keys in the example config
         shell: bash
         run: |
