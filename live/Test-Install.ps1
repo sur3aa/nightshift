@@ -37,7 +37,7 @@ function Get-Pc {
         'Accounts'            = @(Get-LocalUser | ForEach-Object Name)
         'Profiles'            = @(Get-ChildItem C:\Users -Directory -Force | ForEach-Object Name)
         'Hidden accounts'     = @(if (Test-Path $hidden) { (Get-Item $hidden).Property })
-        'Batch job right'     = @((Get-Content "$env:TEMP\rights.inf") -match '^SeBatchLogonRight')
+        'Batch job right'     = @(((Get-Content "$env:TEMP\rights.inf") -match '^SeBatchLogonRight').Split('=')[-1].Split(',').Trim())
         'Folders on C:'       = @(Get-ChildItem C:\ -Directory -Force | ForEach-Object Name)
         'Hibernation'         = @("$($power.HibernateEnabled)")
         'Wake timers'         = @(Get-Power SUB_SLEEP RTCWAKE)
@@ -54,6 +54,7 @@ function Invoke-Controller { $ErrorActionPreference = 'Continue'; (python "$repo
 # Somebody else's hidden account, and settings a PC might really have.
 New-Item $hidden -Force | Out-Null
 New-ItemProperty $hidden -Name 'someone-else' -Value 0 -PropertyType DWord -Force | Out-Null
+Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 1
 powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0
 powercfg /setactive SCHEME_CURRENT
