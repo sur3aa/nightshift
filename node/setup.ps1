@@ -186,17 +186,15 @@ function Restore-NSPower {
     }
 }
 
-# WSL holds on to files in the account's profile for a while after it has shut down, so try for a minute.
+# The account's registry can stay loaded after its last task has ended, and then Windows won't remove
+# the profile. Nothing of the account is running any more, so it is safe to unload it here.
 function Remove-NSProfile([string]$Sid) {
     $userProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
     if (-not $userProfile) { return }
     $folder = $userProfile.LocalPath
     Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -eq $FullUser } | Stop-Process -Force -ErrorAction SilentlyContinue
-    # The WSL service can keep the profile open until it restarts. Leave it alone if somebody is using WSL.
-    if (-not (Get-Process wsl, wslhost, vmmem, vmmemWSL -ErrorAction SilentlyContinue)) {
-        Get-Service WSLService -ErrorAction SilentlyContinue | Where-Object Status -eq 'Running' | Restart-Service -Force -ErrorAction SilentlyContinue
-    }
     foreach ($try in 1..12) {
+        if ($try -gt 1) { foreach ($hive in "${Sid}_Classes", $Sid) { cmd /c "reg unload HKU\$hive >nul 2>&1" } }
         try { Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance -ErrorAction Stop } catch { }
         $listed = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
         # Windows can forget the profile and still leave its folder. rd doesn't follow links out of it.
