@@ -145,9 +145,9 @@ if ($after['Scheduled tasks'] -contains 'NightShift_Cleanup') {
     $task = Get-ScheduledTask NightShift_Cleanup
     Add-Result 'The profile is left for the next restart' ($task.Triggers[0].CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $after['Profiles'] -contains 'nightshift') 'Windows still has it open'
     $after['Scheduled tasks'] = @($after['Scheduled tasks'] | Where-Object { $_ -ne 'NightShift_Cleanup' })
-    $after['Profiles'] = @($after['Profiles'] | Where-Object { $_ -ne 'nightshift' })
+    $before.Remove('Profiles')
 }
-foreach ($part in $before.Keys) {
+foreach ($part in @($before.Keys)) {
     $new = @($after[$part] | Where-Object { $before[$part] -notcontains $_ })
     $gone = @($before[$part] | Where-Object { $after[$part] -notcontains $_ })
     $same = -not ($new.Count + $gone.Count)

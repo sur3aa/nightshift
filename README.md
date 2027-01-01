@@ -45,7 +45,7 @@ $ python controller.py wait <job>
 | Queue, retries, merging | 33 tests, including 12 real worker processes sharing one job | Runs on every push |
 | Crashes, lost replies, power cuts | [Simulated nights](docs/simulation.md), each replayable from its seed | Runs on every push |
 | Staying awake, the screen, restarts, the morning | [A short night on a real Windows PC](live/Test-Night.ps1), 9 checks. Linux is a stand-in there | Runs on every push |
-| Installing, the Linux side, removing | [Installed on a real Windows PC](live/Test-Install.ps1), one job done, removed, and the PC compared with before. Tailscale is a stand-in | Runs on every push |
+| Installing, the Linux side, removing | [Installed on a real Windows PC](live/Test-Install.ps1), one job done, removed, and the PC compared with before. Tailscale is a stand-in, and the PC isn't restarted | Runs on every push |
 | Waking up and really sleeping | Depends on each PC's hardware | Pilot one PC first, using [step 7 of the guide](docs/setup.md) |
 
 I haven't rolled this version out to a whole lab. Many small all-in-one PCs only support Modern Standby, where timed wake-up is unreliable, so the guide starts with one PC and a real sleep test.
