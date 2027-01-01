@@ -4,6 +4,7 @@
 
     The installer, the Linux side, the worker and the controller are all the real ones. Tailscale is
     a stand-in (see image/), and the PC isn't put to sleep. Needs the image as -Image.
+    GitHub's PCs can't hibernate, so turning that back on isn't tested.
 
     It creates accounts and changes power settings, so it only runs on GitHub's throwaway PCs.
 #>
@@ -54,7 +55,6 @@ function Invoke-Controller { $ErrorActionPreference = 'Continue'; (python "$repo
 # Somebody else's hidden account, and settings a PC might really have.
 New-Item $hidden -Force | Out-Null
 New-ItemProperty $hidden -Name 'someone-else' -Value 0 -PropertyType DWord -Force | Out-Null
-Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -Value 1
 powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0
 powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 0
 powercfg /setactive SCHEME_CURRENT

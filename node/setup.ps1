@@ -174,13 +174,33 @@ function Restore-NSPower {
     $file = Join-Path $StateDir 'power-before.json'
     if (-not (Test-Path $file)) { Info 'No record of the old power settings. Hibernation was left off:  powercfg /h on  turns it on.'; return }
     $old = Get-Content $file -Raw | ConvertFrom-Json
-    if ($old.Hibernate -eq 1) { powercfg /h on; Info 'Hibernation is on again.' }
+    if ($old.Hibernate -eq 1) {
+        cmd /c 'powercfg /h on >nul 2>&1'
+        if ($LASTEXITCODE -eq 0) { Info 'Hibernation is on again.' } else { Warn 'Windows would not turn hibernation back on. Try:  powercfg /h on' }
+    }
     if ($old.WakeTimers) {
         powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE $old.WakeTimers[0]
         powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE $old.WakeTimers[1]
         powercfg /setactive SCHEME_CURRENT
         Info 'Wake timers are back as they were.'
     }
+}
+
+# WSL holds on to files in the account's profile for a while after it has shut down, so try for a minute.
+function Remove-NSProfile([string]$Sid) {
+    $userProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
+    if (-not $userProfile) { return }
+    $folder = $userProfile.LocalPath
+    Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -eq $FullUser } | Stop-Process -Force -ErrorAction SilentlyContinue
+    foreach ($try in 1..12) {
+        try { Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance -ErrorAction Stop } catch { }
+        $listed = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
+        # Windows can forget the profile and still leave its folder. rd doesn't follow links out of it.
+        if (-not $listed -and (Test-Path -LiteralPath $folder)) { cmd /c "rd /s /q `"$folder`" 2>nul" }
+        if (-not $listed -and -not (Test-Path -LiteralPath $folder)) { Info "Removed $folder"; return }
+        Start-Sleep -Seconds 5
+    }
+    Warn "$folder is still in use. Restart the PC, then delete that folder."
 }
 
 # Start a task, stream a log file while it runs, return LastTaskResult.
@@ -295,8 +315,7 @@ if ($Uninstall) {
 
         Step "Removing account '$UserName' and its profile"
         $sid = (Get-LocalUser -Name $UserName).SID.Value
-        Start-Sleep -Seconds 5
-        try { Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance } catch { Warn "Profile not removed yet (still loaded): $($_.Exception.Message)" }
+        Remove-NSProfile $sid
         Set-NSBatchLogon $false
         Remove-LocalUser -Name $UserName
         Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name $UserName -ErrorAction SilentlyContinue
