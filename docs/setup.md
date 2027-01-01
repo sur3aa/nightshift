@@ -219,7 +219,7 @@ Every file written to `$OUTPUT_DIR` comes back to the controller PC and is merge
 | Node shows UP but no tasks start | Is `ENFORCE_NIGHT_WINDOW` blocking it (daytime)? Is the `--timeout` too long for the time left tonight? |
 | Results missing | `results/<job>/tasks/<n>/stderr.txt` and `meta.json` |
 | Re-run setup on a PC | Double-click `INSTALL.bat` again. It is safe to repeat. `setup.ps1 -Reinstall` wipes the distro first. |
-| Remove everything | `UNINSTALL.bat` puts the power settings back and removes the account, tasks and files. Then delete the machine in the Tailscale admin console |
+| Remove everything | `UNINSTALL.bat` puts the power settings back and removes the account, tasks and files. If Windows still has the account's profile folder open, that goes at the next restart. Then delete the machine in the Tailscale admin console |
 
 Windows Update may restart a PC overnight. Its running tasks are re-queued, that PC sits out until the next night, and the 08:30 task still puts it to sleep.
 

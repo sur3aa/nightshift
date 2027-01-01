@@ -59,6 +59,7 @@ $TaskWslStop   = 'NightShift_WSLStop'
 $TaskProvision = 'NightShift_Provision'
 $TaskResume    = 'NightShift_ResumeSetup'
 $TaskUnreg     = 'NightShift_Unregister'
+$TaskCleanup   = 'NightShift_Cleanup'
 
 $UserName = 'nightshift'
 $FullUser = "$env:COMPUTERNAME\$UserName"
@@ -186,24 +187,23 @@ function Restore-NSPower {
     }
 }
 
-# The account's registry can stay loaded after its last task has ended, and then Windows won't remove
-# the profile. Nothing of the account is running any more, so it is safe to unload it here.
+# Windows can keep an account's registry loaded long after its last task, with no program using it, and
+# then the profile can't be removed until a restart. In that case a one-off task does it at the next start.
 function Remove-NSProfile([string]$Sid) {
     $userProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
     if (-not $userProfile) { return }
     $folder = $userProfile.LocalPath
-    Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -eq $FullUser } | Stop-Process -Force -ErrorAction SilentlyContinue
-    foreach ($try in 1..12) {
-        if ($try -gt 1) { foreach ($hive in "${Sid}_Classes", $Sid) { cmd /c "reg unload HKU\$hive >nul 2>&1" } }
+    foreach ($try in 1..4) {
         try { Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance -ErrorAction Stop } catch { }
-        $listed = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
-        # Windows can forget the profile and still leave its folder. rd doesn't follow links out of it.
-        if (-not $listed -and (Test-Path -LiteralPath $folder)) { cmd /c "rd /s /q `"$folder`" 2>nul" }
-        if (-not $listed -and -not (Test-Path -LiteralPath $folder)) { Info "Removed $folder"; return }
+        if (-not (Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'") -and -not (Test-Path -LiteralPath $folder)) { Info "Removed $folder"; return }
         Start-Sleep -Seconds 5
     }
-    $loaded = (Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'").Loaded
-    Warn "$folder is still in use (profile loaded: $loaded). Restart the PC, then delete that folder."
+    $clean = "Get-CimInstance Win32_UserProfile -Filter `"SID='$Sid'`" | Remove-CimInstance; if (-not (Test-Path -LiteralPath '$folder')) { Unregister-ScheduledTask -TaskName '$TaskCleanup' -Confirm:`$false }"
+    $encoded   = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($clean))
+    $action    = New-ScheduledTaskAction -Execute $PsExe -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $TaskCleanup -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $principal -Force | Out-Null
+    Warn "Windows still has $folder open. It will be deleted at the next restart."
 }
 
 # Start a task, stream a log file while it runs, return LastTaskResult.

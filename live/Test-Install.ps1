@@ -139,6 +139,14 @@ if ($code -eq 0) {
 $code = Invoke-Setup '-Uninstall'
 Add-Result 'The uninstaller finishes' ($code -eq 0) "exit code $code"
 $after = Get-Pc
+# Windows may not let go of the account's profile before a restart. Then the uninstaller must have left
+# a task for it. These PCs can't be restarted, so that the task does its work isn't tested here.
+if ($after['Scheduled tasks'] -contains 'NightShift_Cleanup') {
+    $task = Get-ScheduledTask NightShift_Cleanup
+    Add-Result 'The profile is left for the next restart' ($task.Triggers[0].CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $after['Profiles'] -contains 'nightshift') 'Windows still has it open'
+    $after['Scheduled tasks'] = @($after['Scheduled tasks'] | Where-Object { $_ -ne 'NightShift_Cleanup' })
+    $after['Profiles'] = @($after['Profiles'] | Where-Object { $_ -ne 'nightshift' })
+}
 foreach ($part in $before.Keys) {
     $new = @($after[$part] | Where-Object { $before[$part] -notcontains $_ })
     $gone = @($before[$part] | Where-Object { $after[$part] -notcontains $_ })
