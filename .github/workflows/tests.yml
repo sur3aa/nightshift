@@ -30,6 +30,32 @@ jobs:
         shell: bash
         run: |
           ! grep -E '^(TAILSCALE_AUTH_KEY|API_TOKEN|CONTROLLER_URL)=.+' node/nightshift.conf.example
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build a small Linux image for the installer
+        run: |
+          docker build -q -t image live/image
+          docker export "$(docker create image)" | gzip -1 > ubuntu-wsl.tar.gz
+          ls -lh ubuntu-wsl.tar.gz
+      - uses: actions/upload-artifact@v4
+        with: { name: image, path: ubuntu-wsl.tar.gz, retention-days: 1, compression-level: 0 }
+  install:
+    name: install, one job, uninstall
+    needs: image
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -q -r controller/requirements.txt
+      - uses: actions/download-artifact@v4
+        with: { name: image }
+      - name: Install it, use it, remove it
+        shell: powershell
+        run: .\live\Test-Install.ps1 -Image ubuntu-wsl.tar.gz
   a-night:
     name: a night on a real PC
     runs-on: windows-latest

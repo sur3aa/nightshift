@@ -36,6 +36,8 @@ $ python controller.py wait <job>
 
 **The night that didn't quite end.** If a worker stops, the night task starts it again, but not in the last ten minutes before morning. Once the morning came, that check looked at the *next* 08:30, which was tomorrow's, and decided there was plenty of time. So if the morning task failed to run, the worker could be started again with people at their desks. [A short night on a real PC](live/Test-Night.ps1) caught it: a worker that had been stopped came back in working hours.
 
+**An installer that locked itself out.** One `icacls` command was meant to keep daytime users away from the keys. Windows answered "Successfully processed", and every file was left with an empty list of who may open it, so the worker's own account couldn't read its script. The script had only ever been checked for typing mistakes. [Installing it for real](live/Test-Install.ps1) failed the first time. It also turned up that the installer un-hid accounts belonging to other programs, and that the uninstaller left settings behind.
+
 ## What has been tested
 
 | Part | How | Status |
@@ -43,7 +45,7 @@ $ python controller.py wait <job>
 | Queue, retries, merging | 33 tests, including 12 real worker processes sharing one job | Runs on every push |
 | Crashes, lost replies, power cuts | [Simulated nights](docs/simulation.md), each replayable from its seed | Runs on every push |
 | Staying awake, the screen, restarts, the morning | [A short night on a real Windows PC](live/Test-Night.ps1), 9 checks. Linux is a stand-in there | Runs on every push |
-| The installer and the WSL scripts | Checked for errors in PowerShell 5.1 only | Runs on every push |
+| Installing, the Linux side, removing | [Installed on a real Windows PC](live/Test-Install.ps1), one job done, removed, and the PC compared with before. Tailscale is a stand-in, and the PC isn't restarted | Runs on every push |
 | Waking up and really sleeping | Depends on each PC's hardware | Pilot one PC first, using [step 7 of the guide](docs/setup.md) |
 
 I haven't rolled this version out to a whole lab. Many small all-in-one PCs only support Modern Standby, where timed wake-up is unreliable, so the guide starts with one PC and a real sleep test.

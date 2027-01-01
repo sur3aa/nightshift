@@ -59,6 +59,7 @@ $TaskWslStop   = 'NightShift_WSLStop'
 $TaskProvision = 'NightShift_Provision'
 $TaskResume    = 'NightShift_ResumeSetup'
 $TaskUnreg     = 'NightShift_Unregister'
+$TaskCleanup   = 'NightShift_Cleanup'
 
 $UserName = 'nightshift'
 $FullUser = "$env:COMPUTERNAME\$UserName"
@@ -139,6 +140,72 @@ function Register-NSSystemTask([string]$Name, [string]$PowerAction, [string]$At,
         -Principal $principal -Force | Out-Null
 }
 
+# Only SYSTEM and Administrators from here on, whoever made the folder and whatever they allowed.
+# It happens before the first copy: the files hold keys, and SYSTEM runs scripts from here.
+function Protect-NSFolder([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path | Out-Null }
+    if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "$Path is a link to another folder. Remove it and run INSTALL.bat again." }
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier 'S-1-5-32-544'))
+    foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
+        $who = New-Object Security.Principal.SecurityIdentifier $sid
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule $who, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+    }
+    Set-Acl -LiteralPath $Path -AclObject $acl
+    if (Get-ChildItem -LiteralPath $Path -Force) {
+        icacls "$Path\*" /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+        icacls "$Path\*" /reset /T /C /Q | Out-Null   # everything inside follows the folder
+    }
+}
+
+# ---- Settings we change, remembered once so the uninstaller can put them back ----
+function Get-NSWakeTimers {
+    $hex = [regex]::Matches(((powercfg /q SCHEME_CURRENT SUB_SLEEP RTCWAKE) -join "`n"), '0x[0-9a-fA-F]{8}')
+    if ($hex.Count -lt 2) { return $null }
+    return @([Convert]::ToInt32($hex[$hex.Count - 2].Value, 16), [Convert]::ToInt32($hex[$hex.Count - 1].Value, 16))
+}
+function Save-NSPower {
+    $file = Join-Path $StateDir 'power-before.json'
+    if (Test-Path $file) { return }   # a repair run must not save our own settings as the old ones
+    $hibernate = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' -Name HibernateEnabled -ErrorAction SilentlyContinue).HibernateEnabled
+    @{ Hibernate = $hibernate; WakeTimers = Get-NSWakeTimers } | ConvertTo-Json | Set-Content -Path $file -Encoding ASCII
+}
+function Restore-NSPower {
+    $file = Join-Path $StateDir 'power-before.json'
+    if (-not (Test-Path $file)) { Info 'No record of the old power settings. Hibernation was left off:  powercfg /h on  turns it on.'; return }
+    $old = Get-Content $file -Raw | ConvertFrom-Json
+    if ($old.Hibernate -eq 1) {
+        cmd /c 'powercfg /h on >nul 2>&1'
+        if ($LASTEXITCODE -eq 0) { Info 'Hibernation is on again.' } else { Warn 'Windows would not turn hibernation back on. Try:  powercfg /h on' }
+    }
+    if ($old.WakeTimers) {
+        powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE $old.WakeTimers[0]
+        powercfg /setdcvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE $old.WakeTimers[1]
+        powercfg /setactive SCHEME_CURRENT
+        Info 'Wake timers are back as they were.'
+    }
+}
+
+# Windows can keep an account's registry loaded long after its last task, with no program using it, and
+# then the profile can't be removed until a restart. In that case a one-off task does it at the next start.
+function Remove-NSProfile([string]$Sid) {
+    $userProfile = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
+    if (-not $userProfile) { return }
+    $folder = $userProfile.LocalPath
+    foreach ($try in 1..4) {
+        try { Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance -ErrorAction Stop } catch { }
+        if (-not (Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'") -and -not (Test-Path -LiteralPath $folder)) { Info "Removed $folder"; return }
+        Start-Sleep -Seconds 5
+    }
+    $clean = "Get-CimInstance Win32_UserProfile -Filter `"SID='$Sid'`" | Remove-CimInstance; if (-not (Test-Path -LiteralPath '$folder')) { Unregister-ScheduledTask -TaskName '$TaskCleanup' -Confirm:`$false }"
+    $encoded   = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($clean))
+    $action    = New-ScheduledTaskAction -Execute $PsExe -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $TaskCleanup -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $principal -Force | Out-Null
+    Warn "Windows still has $folder open. It will be deleted at the next restart."
+}
+
 # Start a task, stream a log file while it runs, return LastTaskResult.
 function Invoke-NSTaskAndWait([string]$Name, [string]$LogFile, [int]$TimeoutSec) {
     $start = Get-Date
@@ -178,7 +245,8 @@ function Ensure-NSUser([string]$Password) {
     try { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $UserName -ErrorAction Stop } catch { }
     # Hide it from the sign-in screen
     $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
-    New-Item -Path $key -Force | Out-Null
+    # New-Item -Force on a key that exists empties it, and with it everybody else's hidden accounts.
+    if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
     New-ItemProperty -Path $key -Name $UserName -Value 0 -PropertyType DWord -Force | Out-Null
 }
 
@@ -186,19 +254,23 @@ function Ensure-NSUser([string]$Password) {
 # 'Log on as a batch job' right - needed for tasks that run as 'nightshift'
 # while nobody is signed in. Task Scheduler usually grants it itself; this
 # makes sure, using secedit (language independent, uses the SID).
-function Grant-NSBatchLogon {
-    $sid = (Get-LocalUser -Name $UserName).SID.Value
+function Set-NSBatchLogon([bool]$Allowed) {
+    $me = '*' + (Get-LocalUser -Name $UserName).SID.Value
     $tmp = Join-Path $env:TEMP 'ns-secpol'
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     secedit /export /cfg "$tmp\cur.inf" /areas USER_RIGHTS | Out-Null
     $line = Get-Content "$tmp\cur.inf" | Where-Object { $_ -match '^SeBatchLogonRight' } | Select-Object -First 1
-    if ($line -and ($line -match [regex]::Escape("*$sid"))) { Remove-Item $tmp -Recurse -Force; return }
-    $new = if ($line) { "$line,*$sid" } else { "SeBatchLogonRight = *$sid" }
-    @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1', '[Privilege Rights]', $new) |
-        Set-Content -Path "$tmp\new.inf" -Encoding Unicode
-    secedit /configure /db "$tmp\ns.sdb" /cfg "$tmp\new.inf" /areas USER_RIGHTS | Out-Null
+    $who = @(if ($line) { $line.Split('=', 2)[1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
+    # secedit writes an account's name when it can, and its SID when it can't
+    $others = @($who | Where-Object { $_ -ne $me -and $_ -ne $UserName -and $_ -ne $FullUser })
+    if (($others.Count -lt $who.Count) -ne $Allowed) {
+        $list = if ($Allowed) { $who + $me } else { $others }
+        @('[Unicode]', 'Unicode=yes', '[Version]', 'signature="$CHICAGO$"', 'Revision=1', '[Privilege Rights]', "SeBatchLogonRight = $($list -join ',')") |
+            Set-Content -Path "$tmp\new.inf" -Encoding Unicode
+        secedit /configure /db "$tmp\ns.sdb" /cfg "$tmp\new.inf" /areas USER_RIGHTS | Out-Null
+        Info $(if ($Allowed) { "Granted 'Log on as a batch job' to $UserName." } else { "Took 'Log on as a batch job' away from $UserName." })
+    }
     Remove-Item $tmp -Recurse -Force
-    Info "Granted 'Log on as a batch job' to $UserName."
 }
 
 # ---------------------------------------------------------------------
@@ -238,7 +310,7 @@ if ($Uninstall) {
         }
         $pw = New-NSPassword
         Ensure-NSUser $pw
-        Grant-NSBatchLogon
+        Set-NSBatchLogon $true
         Register-NSUserTask $TaskUnreg 'Unregister' $pw 1
         $rc = Invoke-NSTaskAndWait $TaskUnreg (Join-Path $LogDir 'wsl-unregister.log') 300
         Info "Unregister result: $rc"
@@ -246,8 +318,8 @@ if ($Uninstall) {
 
         Step "Removing account '$UserName' and its profile"
         $sid = (Get-LocalUser -Name $UserName).SID.Value
-        Start-Sleep -Seconds 5
-        try { Get-CimInstance Win32_UserProfile -Filter "SID='$sid'" | Remove-CimInstance } catch { Warn "Profile not removed yet (still loaded): $($_.Exception.Message)" }
+        Remove-NSProfile $sid
+        Set-NSBatchLogon $false
         Remove-LocalUser -Name $UserName
         Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList' -Name $UserName -ErrorAction SilentlyContinue
     }
@@ -261,13 +333,17 @@ if ($Uninstall) {
         Info "Display timeout restored to $v seconds."
     }
 
+    Step 'Restoring hibernation and wake timers'
+    Restore-NSPower
+
     Step 'Deleting files'
     foreach ($d in $WslDir, $Root) {
         if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue; Info "Removed $d" }
     }
+    $parent = Split-Path $WslDir
+    if ($parent.Length -gt 3 -and (Test-Path $parent) -and -not (Get-ChildItem $parent -Force)) { Remove-Item -LiteralPath $parent; Info "Removed $parent (empty)" }
     Write-Host ''
     Write-Host 'Uninstall complete.' -ForegroundColor Green
-    Info 'Hibernation was left OFF (run  powercfg /h on  to re-enable it).'
     Info "Remove the node '$NodeName' in the Tailscale admin console (Machines page)."
     try { Stop-Transcript | Out-Null } catch { }
     exit 0
@@ -314,7 +390,8 @@ if ((Get-NSValue $Cfg 'API_TOKEN' '') -match 'REPLACE')          { Warn 'API_TOK
 # 2. Copy files to C:\NightShift
 # =====================================================================
 Step "2/8  Copying files to $Root"
-New-Item -ItemType Directory -Force -Path $Root, $LogDir, $StateDir, $InstallerDir | Out-Null
+Protect-NSFolder $Root
+New-Item -ItemType Directory -Force -Path $LogDir, $StateDir, $InstallerDir | Out-Null
 
 foreach ($f in 'nightshift-common.ps1', 'nightshift-power.ps1', 'nightshift-wsl.ps1', 'setup.ps1') {
     if ((Join-Path $Src $f) -ne (Join-Path $Root $f)) { Copy-Item -LiteralPath (Join-Path $Src $f) -Destination $Root -Force }
@@ -395,6 +472,7 @@ if ($needReboot -and $Resume) { Fail 'WSL still needs a restart after resuming -
 # 4. Power settings
 # =====================================================================
 Step '4/8  Power settings (hibernation off, wake timers on)'
+Save-NSPower
 powercfg /h off
 # 'Allow wake timers' = Enable (1) on AC and battery, current plan
 powercfg /setacvalueindex SCHEME_CURRENT SUB_SLEEP RTCWAKE 1
@@ -408,15 +486,16 @@ Info 'Done. (If wake-up fails, check BIOS options such as "Wake on RTC" / deep s
 Step "5/8  Account '$UserName' and folder permissions"
 $Password = New-NSPassword
 Ensure-NSUser $Password
-Grant-NSBatchLogon
+Set-NSBatchLogon $true
 
-New-Item -ItemType Directory -Force -Path $WslDir | Out-Null
-# C:\NightShift: only SYSTEM + Administrators full, nightshift read (holds secrets)
-icacls $Root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${FullUser}:(OI)(CI)RX" /T /C /Q | Out-Null
-icacls $LogDir   /grant "${FullUser}:(OI)(CI)M" /T /C /Q | Out-Null
-icacls $StateDir /grant "${FullUser}:(OI)(CI)M" /T /C /Q | Out-Null
+# The nightshift account may read the folder, and write only its logs and state.
+# No /T here: with (OI)(CI) it leaves each file with an empty access list, and still reports success.
+icacls $Root     /grant:r "${FullUser}:(OI)(CI)RX" /Q | Out-Null
+icacls $LogDir   /grant:r "${FullUser}:(OI)(CI)M" /Q | Out-Null
+icacls $StateDir /grant:r "${FullUser}:(OI)(CI)M" /Q | Out-Null
 # C:\WSL\<distro>: virtual disk lives here
-icacls $WslDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${FullUser}:(OI)(CI)F" /T /C /Q | Out-Null
+Protect-NSFolder $WslDir
+icacls $WslDir   /grant:r "${FullUser}:(OI)(CI)F" /Q | Out-Null
 Info 'Permissions set (normal daytime users cannot read C:\NightShift).'
 
 # =====================================================================
