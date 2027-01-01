@@ -86,6 +86,30 @@ def test_a_task_the_worker_forgot_is_queued_again(controller):
     assert task(controller, tid)["status"] == "pending"
 
 
+def test_a_task_that_crashes_its_pc_is_given_up(controller):
+    """The PC is back within minutes, long before the lease runs out."""
+    job = queue(controller, max_attempts=2)
+    for _ in range(2):
+        tid = controller.claim_task("pc-01")["task_id"]
+        age(controller, tid, 120)
+        controller.record_heartbeat({"node": "pc-01", "running": []})
+    assert controller.claim_task("pc-01") is None
+    assert controller.query("SELECT status FROM jobs WHERE id=?", (job,))[0]["status"] == "done_with_errors"
+
+
+def test_a_merge_that_fails_is_tried_again(controller, monkeypatch):
+    job = queue(controller)
+    tid = controller.claim_task("pc-01")["task_id"]
+    real = controller.merge_job
+    monkeypatch.setattr(controller, "merge_job", lambda *_: (_ for _ in ()).throw(PermissionError("open in Excel")))
+    controller.store_result(tid, "pc-01", {"status": "done"})
+    assert controller.query("SELECT status FROM jobs WHERE id=?", (job,))[0]["status"] == "running"
+    monkeypatch.setattr(controller, "merge_job", real)
+    controller.housekeeping()
+    assert controller.query("SELECT status FROM jobs WHERE id=?", (job,))[0]["status"] == "done"
+    assert (controller.RESULTS_DIR / job / "merged" / "summary.json").is_file()
+
+
 def test_results_cannot_be_written_outside_the_job_folder(controller, tmp_path):
     queue(controller)
     tid = controller.claim_task("pc-01")["task_id"]
@@ -141,3 +165,23 @@ def test_the_api_refuses_a_wrong_token(controller):
     assert client.get("/api/ping").status_code == 401
     assert client.get("/api/ping", headers={"X-NightShift-Token": "guess"}).status_code == 401
     assert client.get("/api/ping", headers={"X-NightShift-Token": "test-token"}).status_code == 200
+
+
+def test_a_power_cut_while_finishing_another_job_costs_no_attempt(controller, monkeypatch):
+    """Found by the simulator, seed 1445: a task was given up that no PC had ever received."""
+    finishing = queue(controller)
+    controller.claim_task("pc-01")
+    with controller.tx() as con:
+        con.execute("UPDATE tasks SET lease_until=0, max_attempts=1 WHERE job_id=?", (finishing,))
+    waiting = queue(controller)
+
+    class PowerCut(BaseException):
+        pass
+
+    def cut(*_):
+        raise PowerCut
+    monkeypatch.setattr(controller, "merge_job", cut)
+    with pytest.raises(PowerCut):
+        controller.claim_task("pc-02")
+    task = controller.query("SELECT status, attempts FROM tasks WHERE job_id=?", (waiting,))[0]
+    assert (task["status"], task["attempts"]) == ("pending", 0)

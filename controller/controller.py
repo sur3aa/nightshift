@@ -226,16 +226,21 @@ def create_job(name: str, specs: list, max_attempts: int = 3) -> str:
     return job_id
 
 
+def give_back(con, task, now: float):
+    """A node lost this task: back to pending, or 'lost' once its attempts are used up."""
+    if task["attempts"] < task["max_attempts"]:
+        con.execute("UPDATE tasks SET status='pending', node=NULL, lease_until=NULL WHERE id=?", (task["id"],))
+    else:
+        con.execute("UPDATE tasks SET status='lost', finished=? WHERE id=?", (now, task["id"]))
+
+
 def requeue_expired(con) -> set:
-    """Tasks whose node vanished: back to pending (or 'lost' after max attempts)."""
+    """Tasks whose node vanished and never came back in time."""
     now = time.time()
     rows = con.execute("SELECT id, job_id, attempts, max_attempts FROM tasks "
                        "WHERE status='running' AND lease_until < ?", (now,)).fetchall()
     for r in rows:
-        if r["attempts"] < r["max_attempts"]:
-            con.execute("UPDATE tasks SET status='pending', node=NULL, lease_until=NULL WHERE id=?", (r["id"],))
-        else:
-            con.execute("UPDATE tasks SET status='lost', finished=? WHERE id=?", (now, r["id"]))
+        give_back(con, r, now)
     return {r["job_id"] for r in rows}
 
 
@@ -243,9 +248,13 @@ def claim_task(node: str) -> Optional[dict]:
     left = seconds_left_tonight()
     if left <= 0:
         return None
-    row = None
+    # Finish other jobs before lending anything. The other way round, a power cut during
+    # a merge used up an attempt of a task that no PC had ever received.
     with tx() as con:
         affected = requeue_expired(con)
+    for j in affected:
+        maybe_finish_job(j)
+    with tx() as con:
         row = con.execute(
             """SELECT t.*, j.total AS job_total FROM tasks t JOIN jobs j ON j.id = t.job_id
                WHERE t.status='pending' AND j.status IN ('queued','running')
@@ -259,8 +268,6 @@ def claim_task(node: str) -> Optional[dict]:
                            started=?, lease_until=? WHERE id=?""",
                         (node, now, now + row["timeout"] + 180, row["id"]))
             con.execute("UPDATE jobs SET status='running' WHERE id=? AND status='queued'", (row["job_id"],))
-    for j in affected:
-        maybe_finish_job(j)
     if not row:
         return None
     return {
@@ -286,12 +293,15 @@ def record_heartbeat(body: dict):
                        running=excluded.running, slots=excluded.slots, info=excluded.info""",
                     (node, now, body.get("ts_ip") or "", len(reported), int(body.get("slots") or 0),
                      json.dumps(info)))
-        # Worker restarted and forgot a task? Re-queue it now instead of waiting for the lease.
-        for r in con.execute("SELECT id, job_id FROM tasks WHERE status='running' AND node=? AND started < ?",
+        # Worker restarted and forgot a task? Take it back now instead of waiting for the lease.
+        # It still counts as an attempt: a task that crashes its PC must not go round forever.
+        for r in con.execute("SELECT id, job_id, attempts, max_attempts FROM tasks WHERE status='running' AND node=? AND started < ?",
                              (node, now - 90)).fetchall():
             if r["id"] not in reported:
-                con.execute("UPDATE tasks SET status='pending', node=NULL, lease_until=NULL WHERE id=?", (r["id"],))
+                give_back(con, r, now)
                 affected.add(r["job_id"])
+    for j in affected:
+        maybe_finish_job(j)
 
 
 def task_result_dir(job_id: str, idx: int) -> Path:
@@ -367,10 +377,14 @@ def maybe_finish_job(job_id: str):
     # 'done' must mean the merged results are on disk, so it is set after the merge.
     try:
         merge_job(job_id, final)
-    finally:
+    except Exception as e:  # e.g. a merged file is open in Excel: housekeeping tries again
+        print(f"could not merge {job_id}, will try again: {e}", file=sys.stderr)
         with tx() as con:
-            con.execute("UPDATE jobs SET status=?, finished=? WHERE id=? AND status='merging'",
-                        (final, time.time(), job_id))
+            con.execute("UPDATE jobs SET status='running' WHERE id=? AND status='merging'", (job_id,))
+        return
+    with tx() as con:
+        con.execute("UPDATE jobs SET status=?, finished=? WHERE id=? AND status='merging'",
+                    (final, time.time(), job_id))
 
 
 def resume_merges():
@@ -651,15 +665,22 @@ th{{color:#9aa0aa;font-weight:500}}.ok{{color:#4ade80}}.off{{color:#f87171}}h2{{
     return app
 
 
+def housekeeping():
+    """Every minute: re-queue expired leases and finish jobs that were left hanging."""
+    with tx() as con:
+        affected = requeue_expired(con)
+    affected |= {r["id"] for r in query(
+        """SELECT id FROM jobs j WHERE status IN ('queued','running') AND NOT EXISTS
+           (SELECT 1 FROM tasks WHERE job_id=j.id AND status IN ('pending','running'))""")}
+    for j in affected:
+        maybe_finish_job(j)
+
+
 def housekeeping_loop():
-    """Every minute: re-queue expired leases even when no worker is polling."""
     while True:
         time.sleep(60)
         try:
-            with tx() as con:
-                affected = requeue_expired(con)
-            for j in affected:
-                maybe_finish_job(j)
+            housekeeping()
         except Exception as e:
             print(f"housekeeping error: {e}", file=sys.stderr)
 
