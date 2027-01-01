@@ -44,9 +44,9 @@ function Get-Pc {
         'Screen timeout'      = @(Get-Power SUB_VIDEO VIDEOIDLE)
     }
 }
-function Invoke-Setup([string[]]$Switches) {
+function Invoke-Setup([string]$Switch) {
     $ErrorActionPreference = 'Continue'
-    & $ps -NoProfile -ExecutionPolicy Bypass -File "$stick\setup.ps1" @Switches 2>&1 | ForEach-Object { "  $_" } | Out-Host
+    & $ps -NoProfile -ExecutionPolicy Bypass -File "$stick\setup.ps1" $(if ($Switch) { $Switch }) 2>&1 | ForEach-Object { "  $_" } | Out-Host
     $LASTEXITCODE
 }
 function Invoke-Controller { $ErrorActionPreference = 'Continue'; (python "$repo\controller\controller.py" @args 2>&1 | ForEach-Object { "$_" }) -join "`n" }
@@ -63,6 +63,7 @@ $before = Get-Pc
 # ---- the controller, on this PC
 $ip = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
 $env:NIGHTSHIFT_HOST = $ip
+$env:NIGHTSHIFT_ENFORCE_NIGHT_WINDOW = '0'   # the test may run at any hour
 Invoke-Controller init | Out-Null
 $token = ((Get-Content "$repo\controller\controller.env") -match '^API_TOKEN=')[0].Split('=', 2)[1]
 New-NetFirewallRule -DisplayName 'NightShift test' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 | Out-Null
@@ -119,14 +120,14 @@ Add-Result 'The Tailscale key is wiped afterwards' ($left.Count -eq 0) (($left |
 if ($code -eq 0) {
     New-Item -ItemType File -Force C:\NightShift\state\allow-daytime.flag | Out-Null
     Start-ScheduledTask NightShift_Wake
-    $up = Wait-Until { (Invoke-Controller nodes) -match '(?m)^\s*[1-9]\d*/\d+ workers ready' } 150
+    $up = Wait-Until { (Select-String C:\NightShift\logs\wsl-start.log -Pattern 'WSL is up' -Quiet -ErrorAction SilentlyContinue) -and (Invoke-Controller nodes) -match '(?m)^\s*[1-9]\d*/\d+ workers ready' } 150
     Add-Result 'The Linux worker reports to the controller' ($up -ge 0) "after $up s"
     $queued = Invoke-Controller run-script "$repo\controller\examples\hello.sh" --broadcast
     $job = [regex]::Match($queued, 'queued job (\S+)').Groups[1].Value
     $done = Wait-Until { (Invoke-Controller status $job) -match 'status=(done|failed)' } 90
     $answer = Invoke-Controller status $job
     Add-Result 'It does a job' ($answer -match 'status=done') "after $done s"
-    $answer
+    $queued, $answer | Out-Host
 
     & $ps -NoProfile -ExecutionPolicy Bypass -File C:\NightShift\nightshift-power.ps1 -Action Morning -NoSleep | Out-Host
     $vm = @(Get-Process vmmem, vmmemWSL -ErrorAction SilentlyContinue)
@@ -134,7 +135,7 @@ if ($code -eq 0) {
 }
 
 # ---- uninstall
-$code = Invoke-Setup -Uninstall
+$code = Invoke-Setup '-Uninstall'
 Add-Result 'The uninstaller finishes' ($code -eq 0) "exit code $code"
 $after = Get-Pc
 foreach ($part in $before.Keys) {
