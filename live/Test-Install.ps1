@@ -40,7 +40,7 @@ function Get-Pc {
         'Hidden accounts'     = @(if (Test-Path $hidden) { (Get-Item $hidden).Property })
         'Batch job right'     = @(((Get-Content "$env:TEMP\rights.inf") -match '^SeBatchLogonRight').Split('=')[-1].Split(',').Trim())
         'Folders on C:'       = @(Get-ChildItem C:\ -Directory -Force | ForEach-Object Name)
-        'Hibernation'         = @("$($power.HibernateEnabled)")
+        'Hibernation'         = @([int]$power.HibernateEnabled)
         'Wake timers'         = @(Get-Power SUB_SLEEP RTCWAKE)
         'Screen timeout'      = @(Get-Power SUB_VIDEO VIDEOIDLE)
     }

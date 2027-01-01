@@ -192,6 +192,10 @@ function Remove-NSProfile([string]$Sid) {
     if (-not $userProfile) { return }
     $folder = $userProfile.LocalPath
     Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -eq $FullUser } | Stop-Process -Force -ErrorAction SilentlyContinue
+    # The WSL service can keep the profile open until it restarts. Leave it alone if somebody is using WSL.
+    if (-not (Get-Process wsl, wslhost, vmmem, vmmemWSL -ErrorAction SilentlyContinue)) {
+        Get-Service WSLService -ErrorAction SilentlyContinue | Where-Object Status -eq 'Running' | Restart-Service -Force -ErrorAction SilentlyContinue
+    }
     foreach ($try in 1..12) {
         try { Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'" | Remove-CimInstance -ErrorAction Stop } catch { }
         $listed = Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'"
@@ -200,7 +204,8 @@ function Remove-NSProfile([string]$Sid) {
         if (-not $listed -and -not (Test-Path -LiteralPath $folder)) { Info "Removed $folder"; return }
         Start-Sleep -Seconds 5
     }
-    Warn "$folder is still in use. Restart the PC, then delete that folder."
+    $loaded = (Get-CimInstance Win32_UserProfile -Filter "SID='$Sid'").Loaded
+    Warn "$folder is still in use (profile loaded: $loaded). Restart the PC, then delete that folder."
 }
 
 # Start a task, stream a log file while it runs, return LastTaskResult.
