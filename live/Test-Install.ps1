@@ -138,6 +138,19 @@ if ($code -eq 0) {
 # ---- uninstall
 $code = Invoke-Setup '-Uninstall'
 Add-Result 'The uninstaller finishes' ($code -eq 0) "exit code $code"
+if (Test-Path C:\Users\nightshift) {
+    $ErrorActionPreference = 'Continue'
+    '== what is left of the profile'
+    Get-ChildItem C:\Users\nightshift -Recurse -Force -File -ErrorAction SilentlyContinue | Select-Object -First 25 | ForEach-Object { "$($_.Length) $($_.FullName)" } | Out-Host
+    Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*nightshift*' | Format-List LocalPath, Loaded, RefCount, Status, SID | Out-Host
+    reg query HKU | Out-Host
+    Get-Process -IncludeUserName | Where-Object { $_.UserName -notmatch 'SYSTEM|runneradmin|SERVICE|Window Manager|Font Driver' } | Format-Table Id, Name, UserName | Out-Host
+    Invoke-WebRequest https://live.sysinternals.com/handle64.exe -OutFile "$env:TEMP\handle64.exe" -UseBasicParsing
+    & "$env:TEMP\handle64.exe" -accepteula -nobanner -a nightshift 2>&1 | Select-Object -First 40 | Out-Host
+    $sid = (Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*nightshift*').SID
+    if ($sid) { & "$env:TEMP\handle64.exe" -accepteula -nobanner -a $sid 2>&1 | Select-Object -First 40 | Out-Host }
+    $ErrorActionPreference = 'Stop'
+}
 $after = Get-Pc
 foreach ($part in $before.Keys) {
     $new = @($after[$part] | Where-Object { $before[$part] -notcontains $_ })
