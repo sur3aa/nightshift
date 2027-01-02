@@ -47,6 +47,7 @@ import pwd
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -57,7 +58,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 
 def _env(name, default=""):
@@ -188,7 +189,7 @@ def heartbeat_loop():
 def safe_name(name):
     """File names from the controller must be plain names, never paths."""
     base = os.path.basename(str(name).replace("\\", "/"))
-    if base in ("", ".", "..") or base.startswith("_"):
+    if base in ("", ".", "..", "output", "_stdout.txt", "_stderr.txt"):
         raise ValueError(f"bad file name: {name!r}")
     return base
 
@@ -209,36 +210,51 @@ def chown_tree(path, uid, gid):
 
 
 def kill_group(p, grace=5.0):
-    """Kill the job and everything it started (Chromium etc.)."""
+    """Ask the job to stop, then kill it and everything it started (Chromium etc.)."""
     try:
         os.killpg(p.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    try:
         p.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
-        try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        p.wait()
+    except (ProcessLookupError, subprocess.TimeoutExpired):
+        pass
+    kill_leftovers(p)
+    p.wait()
+
+
+def kill_leftovers(p):
+    """The job itself can be gone while something it started in the background is still running."""
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def open_job_file(path):
+    """Open a file the job could have replaced. The worker is root, so it must not follow a link
+    to a file the job can't read itself, or wait on a pipe."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f"{path} is not a plain file")
+    return os.fdopen(fd, "rb")
 
 
 def tail(path, limit=LOG_TAIL_BYTES):
     try:
-        size = path.stat().st_size
-        with open(path, "rb") as f:
+        with open_job_file(path) as f:
+            size = os.fstat(f.fileno()).st_size
             if size > limit:
                 f.seek(size - limit)
             data = f.read()
         text = data.decode("utf-8", errors="replace")
         return ("...[truncated]...\n" + text) if size > limit else text
-    except FileNotFoundError:
+    except OSError:
         return ""
 
 
 def collect_outputs(out_dir):
     files, skipped, total = {}, [], 0
+    if out_dir.is_symlink():
+        return files, skipped
     for p in sorted(out_dir.rglob("*")):
         if p.is_symlink() or not p.is_file():
             continue
@@ -247,7 +263,8 @@ def collect_outputs(out_dir):
         if total + size > MAX_RESULT_BYTES:
             skipped.append(rel)
             continue
-        files[rel] = base64.b64encode(p.read_bytes()).decode("ascii")
+        with open_job_file(p) as f:
+            files[rel] = base64.b64encode(f.read()).decode("ascii")
         total += size
     return files, skipped
 
@@ -326,9 +343,12 @@ def run_task(task):
                                  start_new_session=True, **popen_extra)
             with running_lock:
                 running[tid] = p
+            if stop_event.is_set():      # the stop came while the job was starting, so nobody else kills it
+                kill_group(p, grace=3)
             try:
                 exit_code = p.wait(timeout=timeout)
                 status = "done" if exit_code == 0 else "failed"
+                kill_leftovers(p)
             except subprocess.TimeoutExpired:
                 kill_group(p)
                 exit_code, status, error = -9, "timeout", f"killed after {timeout}s"
@@ -345,7 +365,10 @@ def run_task(task):
 
     files, skipped = {}, []
     if (tdir / "output").exists() and status != "interrupted":
-        files, skipped = collect_outputs(tdir / "output")
+        try:
+            files, skipped = collect_outputs(tdir / "output")
+        except Exception:
+            status, error = "error", traceback.format_exc()
     finished = time.time()
     result = {
         "task_id": tid, "job_id": task.get("job_id"), "node": NODE_NAME,
@@ -382,7 +405,9 @@ def send_result(result):
             break
         time.sleep(min(60, 5 * 2 ** attempt))
     PENDING_DIR.mkdir(parents=True, exist_ok=True)
-    (PENDING_DIR / f"{tid}.json").write_text(json.dumps(result))
+    part = PENDING_DIR / f"{tid}.part"          # a power cut must not leave half a result
+    part.write_text(json.dumps(result))
+    os.replace(part, PENDING_DIR / f"{tid}.json")
     log(f"could not deliver result for {tid} ({err}); saved for later")
     return False
 
@@ -392,13 +417,21 @@ def flush_pending():
         return
     for p in sorted(PENDING_DIR.glob("*.json")):
         try:
-            api_json("POST", f"/api/tasks/{q(p.stem)}/result", json.loads(p.read_text()), timeout=300)
+            result = json.loads(p.read_text())
+        except (OSError, ValueError) as e:
+            log(f"saved result {p.stem} is damaged ({e}); the task will run again")
+            p.unlink(missing_ok=True)
+            continue
+        try:
+            api_json("POST", f"/api/tasks/{q(p.stem)}/result", result, timeout=300)
             p.unlink()
             log(f"delivered saved result {p.stem}")
         except urllib.error.HTTPError as e:
-            if e.code in (400, 404, 409):
+            if e.code in (401, 403):
+                break
+            if e.code in (400, 404, 409, 413):
                 p.unlink()
-            break
+            # anything else: keep it, but don't let it hold up the others
         except Exception:
             break
 

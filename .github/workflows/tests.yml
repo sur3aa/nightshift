@@ -12,6 +12,8 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
       - run: bash -n node/provision.sh
+      - name: Break the controller and the worker on purpose
+        run: python tests/break_it.py
   windows-scripts:
     runs-on: windows-latest
     steps:
