@@ -46,8 +46,10 @@ import argparse
 import base64
 import datetime as dt
 import html
+import io
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -174,6 +176,20 @@ def _hhmm(s: str) -> dt.time:
     return dt.time(int(h), int(m))
 
 
+def night_length() -> int:
+    """Seconds from NIGHT_START to HARD_STOP. A time that can't be read stops the program."""
+    times = []
+    for key in ("NIGHT_START", "HARD_STOP"):
+        try:
+            times.append(_hhmm(CFG[key]))
+        except ValueError:
+            die(f"{key}={CFG[key]} isn't a time. Write it like 08:25.")
+    start, stop = (t.hour * 3600 + t.minute * 60 for t in times)
+    if start == stop:
+        die("NIGHT_START and HARD_STOP are the same, so there would be no night.")
+    return (stop - start) % 86400 if CFG["ENFORCE_NIGHT_WINDOW"] == "1" else 10 ** 9
+
+
 def seconds_left_tonight(now: Optional[dt.datetime] = None) -> int:
     """Seconds until HARD_STOP, or 0 during the day (no new tasks)."""
     if CFG["ENFORCE_NIGHT_WINDOW"] != "1":
@@ -185,7 +201,8 @@ def seconds_left_tonight(now: Optional[dt.datetime] = None) -> int:
     stop_dt = dt.datetime.combine(now.date(), stop)
     if stop_dt <= now:
         stop_dt += dt.timedelta(days=1)
-    return int((stop_dt - now).total_seconds())
+    # Real seconds, not clock-face ones: on two nights a year the clocks change before morning.
+    return int(stop_dt.timestamp() - now.timestamp())
 
 
 # =========================================================================
@@ -195,11 +212,24 @@ def new_job_id() -> str:
     return dt.datetime.now().strftime("j%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
+TASK_FOLDER_NAMES = {"_stdout.txt", "_stderr.txt", "output"}
+
+
 def create_job(name: str, specs: list, max_attempts: int = 3) -> str:
     """specs: [{kind, command|script_name, args, env, timeout, pinned_node,
                 files:[{name, src, role, shared}]}]"""
     if not specs:
         die("nothing to queue")
+    night = night_length()
+    for s in specs:
+        if int(s["timeout"]) + 60 > night:
+            die(f"a timeout of {s['timeout']} s is longer than the night ({night} s), so the task would never start")
+        names = [f["name"].lower() for f in s.get("files", [])]
+        for n in names:
+            if names.count(n) > 1:
+                die(f"two files are called {n}; every file of a task needs its own name")
+            if n in TASK_FOLDER_NAMES:
+                die(f"{n} is used by the worker itself; give the file another name")
     job_id = new_job_id()
     jdir = JOBS_DIR / job_id
     jdir.mkdir(parents=True)
@@ -213,6 +243,8 @@ def create_job(name: str, specs: list, max_attempts: int = 3) -> str:
             dest.parent.mkdir(parents=True, exist_ok=True)
             if not dest.exists():
                 shutil.copy2(f["src"], dest)
+                if dest.suffix.lower() in (".sh", ".bash"):   # saved on Windows, run by bash on Linux
+                    dest.write_bytes(dest.read_bytes().replace(b"\r\n", b"\n"))
             files.append({"name": f["name"], "role": f.get("role", "file"), "path": f"{sub}/{f['name']}"})
         rows.append((f"{job_id}-t{i:03d}", job_id, i, s["kind"], s.get("command"), s.get("script_name"),
                      json.dumps(s.get("args", [])), json.dumps(files), json.dumps(s.get("env", {})),
@@ -226,8 +258,18 @@ def create_job(name: str, specs: list, max_attempts: int = 3) -> str:
     return job_id
 
 
+def cancelled(con, task, now: float) -> bool:
+    """A cancelled job takes nothing back, or its tasks would stay pending for ever."""
+    if con.execute("SELECT status FROM jobs WHERE id=?", (task["job_id"],)).fetchone()["status"] != "cancelled":
+        return False
+    con.execute("UPDATE tasks SET status='cancelled', finished=?, lease_until=NULL WHERE id=?", (now, task["id"]))
+    return True
+
+
 def give_back(con, task, now: float):
     """A node lost this task: back to pending, or 'lost' once its attempts are used up."""
+    if cancelled(con, task, now):
+        return
     if task["attempts"] < task["max_attempts"]:
         con.execute("UPDATE tasks SET status='pending', node=NULL, lease_until=NULL WHERE id=?", (task["id"],))
     else:
@@ -295,9 +337,13 @@ def record_heartbeat(body: dict):
                      json.dumps(info)))
         # Worker restarted and forgot a task? Take it back now instead of waiting for the lease.
         # It still counts as an attempt: a task that crashes its PC must not go round forever.
-        for r in con.execute("SELECT id, job_id, attempts, max_attempts FROM tasks WHERE status='running' AND node=? AND started < ?",
-                             (node, now - 90)).fetchall():
-            if r["id"] not in reported:
+        for r in con.execute("SELECT * FROM tasks WHERE status='running' AND node=?", (node,)).fetchall():
+            if r["id"] in reported:
+                # Still downloading, running or uploading. Renewed for an hour past the timeout at
+                # most, so a result that can never be delivered doesn't hold the job up.
+                until = min(now + 180, r["started"] + r["timeout"] + 3600)
+                con.execute("UPDATE tasks SET lease_until=MAX(lease_until, ?) WHERE id=?", (until, r["id"]))
+            elif r["started"] < now - 90:
                 give_back(con, r, now)
                 affected.add(r["job_id"])
     for j in affected:
@@ -308,11 +354,31 @@ def task_result_dir(job_id: str, idx: int) -> Path:
     return RESULTS_DIR / job_id / "tasks" / f"{idx:03d}"
 
 
-def safe_join(base: Path, rel: str) -> Optional[Path]:
+WINDOWS_DEVICES = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\.|$)", re.I)
+
+
+def windows_path(rel: str, taken: dict) -> Optional[str]:
+    """Where to keep a file that a job called `rel`. None if it points outside the folder.
+
+    Linux allows names that Windows doesn't (08:30.csv), and A.txt next to a.txt.
+    `taken` remembers what this task has used so far.
+    """
     parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".")]
-    if not parts or any(p == ".." or ":" in p for p in parts):
+    if not parts or ".." in parts:
         return None
-    return base.joinpath(*parts)
+    path = ""
+    for i, part in enumerate(parts):
+        kind = "file" if i == len(parts) - 1 else "folder"
+        part = re.sub(r'[<>:"|?*\x00-\x1f]', "_", part).rstrip(". ") or "_"
+        if WINDOWS_DEVICES.match(part):
+            part = "_" + part
+        name, n = part, 1
+        while (path + name).lower() in taken and "file" in (kind, taken[(path + name).lower()]):   # folders can be shared
+            n += 1
+            name = f"{Path(part).stem}~{n}{Path(part).suffix}"
+        taken[(path + name).lower()] = kind
+        path += name + ("/" if kind == "folder" else "")
+    return path
 
 
 def store_result(task_id: str, node: str, res: dict) -> dict:
@@ -325,14 +391,16 @@ def store_result(task_id: str, node: str, res: dict) -> dict:
         status = res.get("status", "error")
         if status == "interrupted":
             # morning shutdown: does not count as a failed attempt
-            con.execute("""UPDATE tasks SET status='pending', node=NULL, lease_until=NULL,
-                           attempts=MAX(attempts-1,0) WHERE id=?""", (task_id,))
-            return {"ok": True, "requeued": True}
-        if status not in ("done", "failed", "timeout", "error"):
-            status = "error"
-        write_task_result(row, node, res)
-        con.execute("UPDATE tasks SET status=?, finished=?, exit_code=?, lease_until=NULL WHERE id=?",
-                    (status, time.time(), res.get("exit_code"), task_id))
+            if not cancelled(con, row, time.time()):
+                con.execute("""UPDATE tasks SET status='pending', node=NULL, lease_until=NULL,
+                               attempts=MAX(attempts-1,0) WHERE id=?""", (task_id,))
+                return {"ok": True, "requeued": True}
+        else:
+            if status not in ("done", "failed", "timeout", "error"):
+                status = "error"
+            write_task_result(row, node, res)
+            con.execute("UPDATE tasks SET status=?, finished=?, exit_code=?, lease_until=NULL WHERE id=?",
+                        (status, time.time(), res.get("exit_code"), task_id))
         job_id = row["job_id"]
     maybe_finish_job(job_id)
     return {"ok": True}
@@ -346,16 +414,19 @@ def write_task_result(row, node: str, res: dict):
     (d / "stdout.txt").write_text(res.get("stdout") or "", encoding="utf-8", errors="replace")
     (d / "stderr.txt").write_text(res.get("stderr") or "", encoding="utf-8", errors="replace")
     files = res.get("files") or {}
-    saved = []
+    saved, refused, taken = [], [], {}
     for rel, b64 in files.items():
-        p = safe_join(d / "output", rel)
-        if p is None:
+        name = windows_path(rel, taken)
+        if name is None:
+            refused.append(rel)
             continue
+        p = d / "output" / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(base64.b64decode(b64))
-        saved.append(rel)
+        saved.append(name)
     meta = {k: v for k, v in res.items() if k not in ("files", "stdout", "stderr")}
-    meta.update(node=node, idx=row["idx"], task_id=row["id"], output_files=sorted(saved))
+    meta.update(node=node, idx=row["idx"], task_id=row["id"], output_files=sorted(saved),
+                skipped_files=sorted((res.get("skipped_files") or []) + refused))
     (d / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
@@ -398,6 +469,7 @@ def resume_merges():
 # =========================================================================
 # Merging results
 # =========================================================================
+OUR_FILES = {"summary.json", "stdout_all.txt"}
 TEXT_CONCAT = {".jsonl", ".ndjson", ".txt", ".log", ".md"}
 
 
@@ -426,10 +498,16 @@ def merge_job(job_id: str, status: Optional[str] = None) -> Path:
                 if f.is_file():
                     groups.setdefault(f.relative_to(out).as_posix(), []).append((td.name, f))
 
-    notes = []
+    notes, merged_names = [], []
     for rel, items in sorted(groups.items()):
-        target = mdir / rel
+        name = rel
+        while name.lower() in OUR_FILES or (name != rel and name in groups):
+            name = "job_" + name
+        if name != rel:
+            notes.append(f"{rel}: that name is used by NightShift, so the merged file is called {name}")
+        target = mdir / name
         target.parent.mkdir(parents=True, exist_ok=True)
+        merged_names.append(name)
         suffix = target.suffix.lower()
         try:
             if suffix == ".json":
@@ -471,7 +549,7 @@ def merge_job(job_id: str, status: Optional[str] = None) -> Path:
         "name": job[0]["name"] if job else None,
         "status": status or (job[0]["status"] if job else None),
         "merged_at": dt.datetime.now().isoformat(timespec="seconds"),
-        "merged_files": sorted(groups),
+        "merged_files": merged_names,
         "notes": notes,
         "tasks": summary,
     }, indent=2), encoding="utf-8")
@@ -549,12 +627,28 @@ def chunk_list(seq: list, n: int) -> list:
     return [seq[i * k + min(i, m):(i + 1) * k + min(i + 1, m)] for i in range(n)]
 
 
+def split_records(data: bytes, is_csv: bool) -> list:
+    """Lines end at a newline and nowhere else. A CSV field in quotes can have newlines in it."""
+    records, open_quote = [], False
+    for line in io.BytesIO(data):
+        if open_quote:
+            records[-1] += line
+        else:
+            records.append(line)
+        if is_csv and line.count(b'"') % 2:
+            open_quote = not open_quote
+    return records
+
+
 def split_input(path: Path, n: int, outdir: Path) -> list:
     """Split a .json (list or object), .csv (header kept) or any text file (by line)."""
     suffix = path.suffix.lower()
     parts_out = []
+    raw = path.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        die(f"{path.name} is saved as UTF-16 (PowerShell's > does that). Save it as UTF-8 first.")
     if suffix == ".json":
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(raw.decode("utf-8-sig"))
         if isinstance(data, list):
             parts = chunk_list(data, n)
         elif isinstance(data, dict):
@@ -564,18 +658,18 @@ def split_input(path: Path, n: int, outdir: Path) -> list:
         for i, part in enumerate(parts):
             p = outdir / f"{i:03d}" / path.name
             p.parent.mkdir(parents=True)
-            p.write_text(json.dumps(part, ensure_ascii=False), encoding="utf-8")
+            p.write_bytes(json.dumps(part, ensure_ascii=False).encode("utf-8"))
             parts_out.append(p)
     else:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        lines = split_records(raw, suffix == ".csv")     # bytes, so any encoding comes out as it went in
         header = []
         if suffix == ".csv" and lines:
             header, lines = lines[:1], lines[1:]
-        lines = [ln if ln.endswith("\n") else ln + "\n" for ln in lines if ln.strip()]
+        lines = [ln if ln.endswith(b"\n") else ln + b"\n" for ln in lines if ln.strip()]
         for i, part in enumerate(chunk_list(lines, n)):
             p = outdir / f"{i:03d}" / path.name
             p.parent.mkdir(parents=True)
-            p.write_text("".join(header + part), encoding="utf-8")
+            p.write_bytes(b"".join(header + part))
             parts_out.append(p)
     return parts_out
 
@@ -782,6 +876,7 @@ HARD_STOP=08:25
 def cmd_serve(args):
     if not CFG["API_TOKEN"]:
         die("no API_TOKEN - run:  python controller.py init")
+    night_length()     # a wrong time must be noticed now, not when the first PC asks for work
     try:
         import uvicorn
     except ImportError:
@@ -933,7 +1028,10 @@ def cmd_merge(args):
 
 
 def cmd_cancel(args):
-    job_progress(args.job)
+    job, _ = job_progress(args.job)
+    if job["status"] not in ("queued", "running"):
+        print(f"nothing to cancel: the job is {job['status']}")
+        return
     with tx() as con:
         n = con.execute("UPDATE tasks SET status='cancelled', finished=? WHERE job_id=? AND status='pending'",
                         (time.time(), args.job)).rowcount

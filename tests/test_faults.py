@@ -38,6 +38,7 @@ def test_a_result_called_like_one_of_our_own_files_is_kept(controller, name):
     found = [p for p in merged(controller, job).iterdir() if "mine" in p.read_text()]
     assert found, sorted(p.name for p in merged(controller, job).iterdir())
     assert json.loads((merged(controller, job) / "summary.json").read_text())["job_id"] == job
+    assert (merged(controller, job) / "stdout_all.txt").read_text().startswith("===== chunk")
 
 
 def test_names_that_windows_does_not_allow_are_changed_not_lost(controller):
@@ -56,7 +57,7 @@ def test_a_pc_that_still_reports_its_task_keeps_it(controller):
     """A slow download or a controller that was away used to cost a finished task its result."""
     queue(controller, timeout=60)
     tid = controller.claim_task("pc-01")["task_id"]
-    age(controller, tid, 3600)
+    age(controller, tid, 600)
     with controller.tx() as con:
         con.execute("UPDATE tasks SET lease_until=?", (time.time() + 1,))
     controller.record_heartbeat({"node": "pc-01", "running": [tid]})
