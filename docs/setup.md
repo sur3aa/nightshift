@@ -194,7 +194,10 @@ python controller.py retry <JOB>   /   cancel <JOB>   /   merge <JOB>
 
 Dashboard: `http://<controller Tailscale IP>:8765/?token=<API_TOKEN>`
 
-- **Queue jobs any time.** Tasks wait in the queue until the nodes wake. No new task starts after 08:25 if its `--timeout` would run past that time.
+- **Queue jobs any time.** Tasks wait in the queue until the nodes wake. No task starts if its `--timeout` would run past 08:25, and a timeout longer than the whole night is refused.
+- **Splitting** keeps the header of a `.csv` in every part and never cuts a quoted field. Save text as UTF-8: UTF-16 is refused.
+- **When a script ends, everything it started is stopped too**, so don't leave work running in the background.
+- **File names that Windows doesn't allow** are changed on the way back: `08:30.csv` becomes `08_30.csv`.
 - **Chunks and slots:** 12 nodes × `MAX_CONCURRENT=2` gives 24 slots. Use `--chunks 24` for CPU-bound work; 1–2 Playwright browsers per node is right with 5 GB of WSL RAM.
 - **Failures:** a lost node or a 08:30 shutdown sends its task back to the queue automatically. Use `retry` for tasks that failed because of a bug in your script.
 
