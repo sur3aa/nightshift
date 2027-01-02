@@ -15,12 +15,25 @@ A job queue, a Linux worker and a Windows installer that put idle PCs to work ov
 | **08:25** | No job may still be running. The controller stops handing out anything that wouldn't finish in time. |
 | **08:30** | Linux shuts down, the memory is freed, the screen settings are restored and the PC sleeps. If someone is already using it, it stays awake. |
 
-Queue a job in the afternoon and it runs that night. This one splits a file across every PC and merges the answers:
+Queue a job in the afternoon and it runs that night. From the `controller` folder, once the PCs are [set up](docs/setup.md), this splits a file across every PC and merges the answers:
 
 ```console
 $ python controller.py run-script examples/word_count.py --input examples/lines.txt --split
 $ python controller.py wait <job>
 ```
+
+## Try it without a lab
+
+This runs the real controller through 200 simulated nights where PCs are unplugged, replies get lost and the power goes. It takes under a minute and needs only Python:
+
+```console
+$ pip install -r controller/requirements.txt
+$ python simulation/simulate.py
+200 simulations, 7,514 tasks, 23,239 faults, 7,194 results kept, 21 s
+Every rule held.
+```
+
+[How the simulation works](docs/simulation.md)
 
 ## The problems worth reading about
 
